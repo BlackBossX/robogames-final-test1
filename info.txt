@@ -1,0 +1,16 @@
+nmap -sn 10.141.41.10/24
+ssh root@10.141.41.138 -p 2222
+rsync -avz -e "ssh -p 2222" final/ root@192.168.43.103:/root/final
+
+apt-get update
+apt-get install -y libxcb1
+apt-get update && apt-get install -y libglib2.0-0
+
+
+pip install mavsdk
+#pip install opencv-python
+pip install pymavlink
+pip install numpy
+pip install opencv-python-headless
+
+#pip install opencv-python-headless --break-system-packages
