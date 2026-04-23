@@ -12,5 +12,6 @@ pip install mavsdk
 pip install pymavlink
 pip install numpy
 pip install opencv-python-headless
+pip install flask
 
 #pip install opencv-python-headless --break-system-packages

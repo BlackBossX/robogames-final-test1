@@ -14,6 +14,68 @@ import time
 from sensor import Camera
 import queue
 import math
+import threading
+from flask import Flask, Response, render_template_string
+
+# Flask web server setup for live viewing of annotated frames
+app = Flask(__name__)
+web_frame = None
+web_frame_lock = threading.Lock()
+
+@app.route('/')
+def index():
+    return render_template_string('''
+        <html>
+            <head>
+                <title>Drone Navigation Feed</title>
+                <style>
+                    body { text-align: center; font-family: Arial, sans-serif; background-color: #222; color: #fff; }
+                    img { border: 2px solid #555; border-radius: 5px; margin-top: 20px; max-width: 100%; }
+                </style>
+            </head>
+            <body>
+                <h1>Live Navigation Stream</h1>
+                <p>Real-time view of drone pathing & object detection</p>
+                <img src="/video_feed" width="640" height="480" />
+            </body>
+        </html>
+    ''')
+
+def generate_frames():
+    global web_frame
+    while True:
+        with web_frame_lock:
+            frame = web_frame
+            
+        if frame is None:
+            # Yield a blank frame if nothing received yet
+            blank = np.zeros((480, 640, 3), dtype=np.uint8)
+            cv2.putText(blank, "Waiting for video feed...", (100, 240), 
+                        cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+            ret, buffer = cv2.imencode('.jpg', blank)
+            frame_bytes = buffer.tobytes()
+        else:
+            ret, buffer = cv2.imencode('.jpg', frame)
+            frame_bytes = buffer.tobytes()
+
+        yield (b'--frame\r\n'
+               b'Content-Type: image/jpeg\r\n\r\n' + frame_bytes + b'\r\n')
+        
+        time.sleep(0.05)
+
+@app.route('/video_feed')
+def video_feed():
+    return Response(generate_frames(), mimetype='multipart/x-mixed-replace; boundary=frame')
+
+# Start the Flask app immediately in a background daemon thread
+def start_web_server():
+    import logging
+    log = logging.getLogger('werkzeug')
+    log.setLevel(logging.ERROR) # Suppress flask spam
+    app.run(host='0.0.0.0', port=5000, threaded=True)
+
+web_thread = threading.Thread(target=start_web_server, daemon=True)
+web_thread.start()
 
 # REQUIRED INPUT VARIABLE IN CODE
 # The array must contain two values. Format: [country1, country2]
@@ -26,7 +88,7 @@ COLOR_RANGES = {
                [160,  80, 80], [179, 255, 255]),   # upper red hue (wraps)
     'blue':   ([ 90, 80, 80], [130, 255, 255], None, None),
     'green':  ([ 35, 60, 60], [ 85, 255, 255], None, None),
-    'yellow': ([ 20, 80, 80], [ 35, 255, 255], None, None),
+    'yellow': ([ 15, 40, 60], [ 45, 255, 255], None, None),
 }
 
 # BGR colors for drawing bounding boxes
@@ -658,8 +720,10 @@ class Brain:
         self._box_landed = True
 
     def _push_display(self, disp):
-        """Push annotated frame to the live preview window (main thread only)."""
-        pass
+        """Push annotated frame to the live web preview window."""
+        global web_frame
+        with web_frame_lock:
+            web_frame = disp.copy()
 
     def _reset_pid(self):
         """Reset PID state (call before a new line-follow phase)."""
@@ -878,8 +942,13 @@ class Brain:
         
         self.control.set_mode('GUIDED')
         self.control.arm_motors()
-        self.control.takeoff(1.7)
+        self.control.takeoff(1.0)
 
+        print("\n" + "="*50)
+        print("Starting drone sequence & Web Server!")
+        print("-> Open a browser on your main computer.")
+        print("-> Go to: http://<raspberry-pi-ip-address>:5000")
+        print("="*50 + "\n")
         
         # cv2.namedWindow('Drone Camera', cv2.WINDOW_NORMAL)
         # cv2.resizeWindow('Drone Camera', 640, 480)
@@ -956,7 +1025,7 @@ class Brain:
                         break
                     
                     print(f"[MISSION] Remaining targets: {list(targets_remaining)}")
-                    self.control.takeoff(1.7)
+                    self.control.takeoff(1.0)
                     time.sleep(2.0)
                 else:
                     print("[LAND] Target reached but no landing pad seen directly here.")
