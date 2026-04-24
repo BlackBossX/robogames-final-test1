@@ -2,7 +2,13 @@ import time
 import numpy as np
 import cv2
 import threading
-from sensor import Camera
+import sys
+import os
+
+# Add the parent directory to the system path so it can import from Task
+sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from Task.sensor import Camera
 from flask import Flask, Response, render_template_string
 
 # Web server setup
