@@ -80,7 +80,7 @@ web_thread.start()
 # REQUIRED INPUT VARIABLE IN CODE
 # The array must contain two values. Format: [country1, country2]
 # If only one country needs to be visited, the second value will be: 0
-Airports = [1, 2]
+Airports = [2]
 
 # ── HSV color ranges for detection (H: 0-179, S: 0-255, V: 0-255) ──────────
 COLOR_RANGES = {
@@ -136,13 +136,12 @@ class Brain:
     def process_frame(self, frame):
         if frame is None:
             return
-        frame = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
         """
         Detect colored objects in the frame, draw enhanced bounding boxes,
         and store detections.
         """
-        # Downscale resolution to 320x240 for massive performance savings!
-        frame = cv2.resize(frame, (320, 240), interpolation=cv2.INTER_AREA)
+        # Use 480x360 for better accuracy — full frame, no ROI
+        frame = cv2.resize(frame, (480, 360), interpolation=cv2.INTER_AREA)
         
         self._latest_frame = frame          # store resized frame for line_follow()
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -250,30 +249,37 @@ class Brain:
     def apply_dead_zone(self, val, dead_zone):
         return 0.0 if abs(val) < dead_zone else val
 
-    def line_follow(self, duration=30, forward_speed=0.15, land_on_tag=False, tag_ignore_secs=0, initial_straight_time=5.0):
+    def line_follow(self, duration=30, forward_speed=0.25, land_on_tag=False, tag_ignore_secs=0, initial_straight_time=7.0):
         """
-        PID line follower using the yellow line detected by the downward camera.
-        Uses bottom 40% ROI, separate PD controllers for yaw and lateral velocity,
-        EMA smoothing, and dead-zones for high stability.
+        PID line follower using the red line detected by the downward camera.
+        Uses FULL FRAME (no ROI), separate PD controllers for yaw and lateral velocity,
+        heavy EMA smoothing, and dead-zones for maximum accuracy.
         Returns tag_id if a large enough tag is spotted, else None.
         """
 
-        # Move slightly forward immediately after takeoff to ensure we see the line comfortably
-        print("[MISSION] Moving slightly forward to acquire the starting line...")
-        self.control.move_with_velocity(0.25, 0, 0, duration=2.0)
+        # Gentle forward nudge to acquire the starting line
+        print("[MISSION] Gently moving forward to acquire the starting line...")
+        self.control.move_with_velocity(0.10, 0, 0, duration=1.0)
+        
+        # Stabilisation hover — let the drone settle before starting PID
+        print("[MISSION] Hovering to stabilise before line following...")
+        for _ in range(30):  # 3 seconds of locked hover
+            self.control.set_velocity(0, 0, 0, 0)
+            time.sleep(0.1)
 
         print(f"Line following for {duration}s  (forward={forward_speed} m/s, tag_ignore={tag_ignore_secs}s, straight={initial_straight_time}s)")
-        fw = 640
+        fw = 480
         start_time = time.time()
         tag_ignore_until = start_time + tag_ignore_secs
         deadline = start_time + duration
         
-        # PID constants — tuned low to prevent spinning
-        KP_YAW, KD_YAW = 0.035, 0.024
-        KP_LAT, KD_LAT = 0.0025, 0.0040
+        # PID constants — tuned for maximum accuracy (low gains, heavy smoothing)
+        KP_YAW, KD_YAW = 0.045, 0.018
+        KP_LAT, KD_LAT = 0.0425, 0.0025
         
         line_lost_count = 0
         ever_found_line = False
+        search_direction = -1  # start searching LEFT first (vy negative = left)
 
         while time.time() < deadline:
             loop_elapsed = time.time() - start_time
@@ -301,10 +307,10 @@ class Brain:
             # Filter out thin lines using minAreaRect to find true thickness
             valid_contours = []
             for cnt in contours:
-                if cv2.contourArea(cnt) > 500:
+                if cv2.contourArea(cnt) > 400:
                     rect = cv2.minAreaRect(cnt)
                     thickness = min(rect[1][0], rect[1][1])
-                    if thickness > 15:  # Minimum pixel thickness to be considered a valid path
+                    if thickness > 10:  # Lower threshold to catch lines even at odd angles
                         valid_contours.append(cnt)
             
             vy_cmd = 0.0
@@ -334,8 +340,8 @@ class Brain:
                     lat_ctrl = self.apply_dead_zone(raw_error, 10.0)
 
                     # 2. EMA smoothing
-                    self._smooth_angle = self.ema(self._smooth_angle, ang_ctrl, 0.40)
-                    self._smooth_error = self.ema(self._smooth_error, lat_ctrl, 0.40)
+                    self._smooth_angle = self.ema(self._smooth_angle, ang_ctrl, 0.25)
+                    self._smooth_error = self.ema(self._smooth_error, lat_ctrl, 0.25)
 
                     # Time delta
                     now = time.time()
@@ -355,13 +361,12 @@ class Brain:
                         yr_cmd = 0.0
                         self._prev_yr = 0.0
                     else:
-                        # Ensure snappy yaw turns while staying smooth
-                        ramp_factor = min(1.0, (loop_elapsed - initial_straight_time) / 1.5) # Ramps up faster
-                        max_yaw = min(0.80, 0.10 + ang_abs * 0.016) * ramp_factor # Increased max yaw commands
+                        # Gentle yaw corrections — accuracy over responsiveness
+                        ramp_factor = min(1.0, (loop_elapsed - initial_straight_time) / 2.5)  # Slower ramp-up
+                        max_yaw = min(0.50, 0.06 + ang_abs * 0.010) * ramp_factor  # Lower max yaw
                         raw_yr = max(-max_yaw, min(max_yaw, p_yaw + d_yaw))
                         
-                        base_slew = 2.0 if ang_abs > 25.0 else 0.40 # Apply the yaw change much swifter
-                        slew = (0.25 + ang_abs * 0.012) * max(0.3, ramp_factor) 
+                        slew = (0.15 + ang_abs * 0.008) * max(0.3, ramp_factor)  # Gentler slew rate
                         yr_cmd = max(self._prev_yr - slew, min(self._prev_yr + slew, raw_yr))
                         self._prev_yr = yr_cmd
 
@@ -370,10 +375,10 @@ class Brain:
                     d_lat = KD_LAT * (self._smooth_error - self._prev_error) / dt
                     self._prev_error = self._smooth_error
 
-                    vy_cmd = max(-0.15, min(0.15, p_lat + d_lat)) # Increased max lateral strafing to get to the line quickly
+                    vy_cmd = max(-0.08, min(0.08, p_lat + d_lat))  # Capped lateral for accuracy
                     
                     if loop_elapsed < initial_straight_time:
-                        vy_cmd = max(-0.04, min(0.04, vy_cmd)) # Limit side strafing during straight-phase
+                        vy_cmd = max(-0.03, min(0.03, vy_cmd))  # Minimal side strafing during straight-phase
 
                     # 5. Bend logic
                     if ang_abs > 25.0 and loop_elapsed >= initial_straight_time:
@@ -412,19 +417,44 @@ class Brain:
                 line_lost_count += 1
             
             if line_lost_count > 0:
-                cv2.rectangle(disp, (0, 40), (160, 68), (0, 0, 180), -1)
+                cv2.rectangle(disp, (0, 40), (200, 68), (0, 0, 180), -1)
                 cv2.putText(disp, f"LOST {line_lost_count}", (6, 60), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (80, 80, 255), 2)
                 
                 if not ever_found_line and loop_elapsed < initial_straight_time:
-                    # Still taking off, push forward to find the start of the line
-                    cur_fwd = 0.15
+                    # Still taking off, push forward gently to find the start of the line
+                    cur_fwd = 0.08
                     vy_cmd = 0.0
                     yr_cmd = 0.0
-                elif line_lost_count <= 15:
-                    # Keep yawing in last known direction briefly, tiny forward creep
-                    cur_fwd = 0.03
-                    yr_cmd = self._prev_yr
+                elif line_lost_count <= 30:
+                    # Phase 1: HOVER in place — give camera plenty of time to re-detect
+                    cur_fwd = 0.0
+                    yr_cmd = 0.0
                     vy_cmd = 0.0
+                    print(f"[RECOVERY] Hovering to re-detect line... ({line_lost_count}/30)")
+                elif line_lost_count <= 120:
+                    # Phase 2: Slowly rotate in place to scan for the line
+                    cur_fwd = 0.0
+                    vy_cmd = 0.0
+                    yr_cmd = self._prev_yr if abs(self._prev_yr) > 0.01 else 0.12 * search_direction
+                    print(f"[RECOVERY] Rotating to search for line... ({line_lost_count}/120)")
+                elif line_lost_count <= 200:
+                    # Phase 3: Strafe left/right — LEFT biased (left 35 frames, right 15 frames)
+                    cur_fwd = 0.0
+                    yr_cmd = 0.0
+                    cycle_pos = (line_lost_count - 120) % 50
+                    if cycle_pos < 35:
+                        # Strafe LEFT for 35 frames (longer)
+                        vy_cmd = -0.07  # stronger leftward strafe
+                    else:
+                        # Strafe RIGHT for 15 frames (shorter)
+                        vy_cmd = 0.05
+                    print(f"[RECOVERY] Strafing (LEFT-biased) to search for line... ({line_lost_count}/200)")
+                elif line_lost_count <= 380:
+                    # Phase 4: Creep forward slowly while hovering — maybe line is just ahead
+                    cur_fwd = 0.04
+                    yr_cmd = 0.0
+                    vy_cmd = 0.0
+                    print(f"[RECOVERY] Creeping forward to find line... ({line_lost_count}/280)")
                 else:
                     cur_fwd = 0.0
                     vy_cmd = 0.0
@@ -433,8 +463,10 @@ class Brain:
                     self._prev_angle = 0.0
                     self._smooth_angle = 0.0
                     self._t_ctrl = time.time()
+                    # Flip search direction for next recovery attempt
+                    search_direction *= -1
                     
-                    if line_lost_count > 250:  # Failsafe if line is lost for ~3-5 seconds
+                    if line_lost_count > 600:  # Very extended failsafe — maximum patience
                         print("[FAILSAFE] Line completely lost for too long!")
                         return 'FAILSAFE'
 
@@ -528,22 +560,22 @@ class Brain:
         """
         self._box_landed = False
  
-        # ── Tuning constants ─────────────────────────────────────────────────
-        LOCK_THRESH_X   = 25        # px — wider dead-zone reduces jitter corrections
-        LOCK_THRESH_Y   = 25        # px
-        STABLE_NEED     = 8         # consecutive stable frames before descending
+        # ── Tuning constants — ultra-patient alignment ────────────────────
+        LOCK_THRESH_X   = 20        # px — tighter lock for accuracy
+        LOCK_THRESH_Y   = 20        # px
+        STABLE_NEED     = 15        # consecutive stable frames before descending (was 8)
  
-        TAG_ALIGN_P_LAT = 0.0012    # P-gain lateral  (was 0.0025 — halved to reduce overshoot)
-        TAG_ALIGN_P_FWD = 0.0012    # P-gain forward   (was 0.0025)
-        KD_LAT          = 0.0008    # D-gain lateral   (new — dampens oscillation)
-        KD_FWD          = 0.0008    # D-gain forward   (new)
-        MAX_VEL         = 0.08      # m/s cap          (was 0.15 — softer corrections)
+        TAG_ALIGN_P_LAT = 0.0008    # P-gain lateral  (very gentle corrections)
+        TAG_ALIGN_P_FWD = 0.0008    # P-gain forward
+        KD_LAT          = 0.0006    # D-gain lateral
+        KD_FWD          = 0.0006    # D-gain forward
+        MAX_VEL         = 0.05      # m/s cap (very slow, precise movements)
  
         TARGET_OFFSET_X = 0
         TARGET_OFFSET_Y = 10        # aim 10px below center (slight forward bias on touchdown)
  
         # EMA smoothing state (prevents reacting to single noisy frames)
-        ALPHA     = 0.1            # lower = smoother, higher = more responsive
+        ALPHA     = 0.08           # lower = smoother — more stable alignment
         smooth_ex = 0.0
         smooth_ey = 0.0
         prev_ex   = 0.0             # previous smoothed error for D-term
@@ -576,7 +608,7 @@ class Brain:
         # ── Phase 1: center & lock ────────────────────────────────────────────
         print("[LAND] Locking onto pad...")
         stable   = 0
-        deadline = time.time() + 15.0
+        deadline = time.time() + 25.0  # generous timeout for accurate alignment
  
         while time.time() < deadline:
             frame = self._latest_frame
@@ -691,9 +723,10 @@ class Brain:
                 self._box_landed = True
                 return
 
-            vz = 0.85 if last_alt > 1.50 else \
-                 0.60 if last_alt > 0.80 else \
-                 0.20 if last_alt > 0.40 else 0.10
+            # Slow, controlled descent — accuracy over speed
+            vz = 0.40 if last_alt > 1.50 else \
+                 0.30 if last_alt > 0.80 else \
+                 0.12 if last_alt > 0.40 else 0.06
 
             # Pure vertical — no vx, no vy
             self.control.set_velocity(vx=0, vy=0, vz=vz)
@@ -787,10 +820,10 @@ class Brain:
                 contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 valid_path_found = False
                 for cnt in contours:
-                    if cv2.contourArea(cnt) > 200:
+                    if cv2.contourArea(cnt) > 150:
                         rect = cv2.minAreaRect(cnt)
                         thickness = min(rect[1][0], rect[1][1])
-                        if thickness > 15:
+                        if thickness > 10:
                             valid_path_found = True
                             break
                             
@@ -846,10 +879,10 @@ class Brain:
                 
                 contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 for cnt in contours:
-                    if cv2.contourArea(cnt) > 200:
+                    if cv2.contourArea(cnt) > 150:
                         rect = cv2.minAreaRect(cnt)
                         thickness = min(rect[1][0], rect[1][1])
-                        if thickness > 15:
+                        if thickness > 10:
                             return True
             time.sleep(0.05)
             
@@ -976,11 +1009,11 @@ class Brain:
             
             # Follow the line until we hit a tag
             tag_id = self.line_follow(
-                duration=120,
-                forward_speed=0.25,
+                duration=150,
+                forward_speed=0.10,
                 land_on_tag=False,
                 tag_ignore_secs=TAG_COOLDOWN,
-                initial_straight_time=5.0
+                initial_straight_time=7.0
             )
             
             if tag_id == 'FAILSAFE':
@@ -1083,8 +1116,8 @@ class Brain:
                         best_choice = min(forward_paths, key=lambda a: abs(a - 90))
                         self.control.turn_yaw(best_choice)
                 
-                print("[NAV] Pushing completely past the intersection node...")
-                self.control.move_with_velocity(0.18, 0, 0, duration=1.5)
+                print("[NAV] Pushing carefully past the intersection node...")
+                self.control.move_with_velocity(0.10, 0, 0, duration=2.0)
                 continue
                     
             elif reachables == 2:
@@ -1128,7 +1161,7 @@ class Brain:
                 
                 # Crucial step: Blindly push forward aggressively to escape the intersection's noise radius
                 print("[NAV] Pushing forward to engage cleanly onto the continuous path...")
-                self.control.move_with_velocity(0.18, 0, 0, duration=1.5)
+                self.control.move_with_velocity(0.10, 0, 0, duration=2.0)
                 continue
                 
             else:
@@ -1138,7 +1171,7 @@ class Brain:
                 time.sleep(1.0)
                 
                 print("[NAV] Returning...")
-                self.control.move_with_velocity(0.18, 0, 0, duration=1.5)
+                self.control.move_with_velocity(0.10, 0, 0, duration=2.0)
                 continue
 
         self.control.land()

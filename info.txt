@@ -1,11 +1,11 @@
 nmap -sn 10.141.41.10/24
-ssh net@192.168.1.71 -p 2222
+ssh net@10.10.10.168 -p 2222
 rsync -avz -e "ssh -p 2222" final/ net@192.168.1.71 :/home/net//workspace/final
-scp -P 2222 -r final/ net@192.168.1.71:/home/net//workspace/final
+scp -P 2222 -r final/ net@10.10.10.168:/home/net//workspace//final/finalscp -P 2222 -r final/ net@10.10.10.168:/home/net//workspace/final
 
 
-ssh net@192.168.1.60 -p 2222
-scp -P 2222 -r final/ net@192.168.1.60:/home/net//workspace/final
+ssh net@10.10.10.168 -p 2222
+scp -P 2222 -r final/ net@10.10.10.168:/home/net//workspace/final
 
 
 net9085

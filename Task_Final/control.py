@@ -76,25 +76,25 @@ class Control:
         return 0.0
 
     def takeoff(self, target_altitude):
-        print(f"Starting SLOW & ACCURATE liftoff sequence to {target_altitude}m...")
+        print(f"Starting ULTRA-ACCURATE liftoff sequence to {target_altitude}m...")
         
-        # Buffer takeoff to safely leave ground effect
+        # Buffer takeoff — gentler initial climb to reduce ground-effect drift
         self.master.mav.command_long_send(
             self.master.target_system,
             self.master.target_component,
             mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
-            0, 0, 0, 0, 0, 0, 0, 0.4
+            0, 0, 0, 0, 0, 0, 0, 0.3
         )
         
-        # Wait until it is airborne (e.g. altitude >= 0.2m)
+        # Wait until airborne (altitude >= 0.15m)
         while True:
             msg = self.master.recv_match(type='GLOBAL_POSITION_INT', blocking=True, timeout=1)
-            if msg and msg.relative_alt / 1000.0 >= 0.2:
-                print("Airborne! Ascending excruciatingly slow to avoid drift...")
+            if msg and msg.relative_alt / 1000.0 >= 0.15:
+                print("Airborne! Ascending very slowly for maximum accuracy...")
                 break
             time.sleep(0.1)
             
-        # Push very slowly to target altitude
+        # Push very slowly to target altitude — accuracy over speed
         while True:
             msg = self.master.recv_match(type='GLOBAL_POSITION_INT', blocking=True, timeout=1)
             if not msg:
@@ -103,16 +103,16 @@ class Control:
             
             error = target_altitude - current_alt
             
-            if error < 0.05:  # Within 5cm, stop perfectly
-                print(f"Reached {target_altitude}m accurately. Hard Braking to hold height!")
-                for _ in range(15):  # Force 1.5 seconds of locked hovering
+            if error < 0.03:  # Within 3cm — precision hold
+                print(f"Reached {target_altitude}m accurately (±3cm). Locking hover for 3 seconds!")
+                for _ in range(30):  # Force 3 seconds of locked hovering
                     self.set_velocity(0, 0, 0, 0)
                     time.sleep(0.1)
                 break
                 
-            # Proportional velocity control (slow down softly as it gets closer)
-            climb_speed = max(0.05, min(0.15, error * 0.4))
-            vz = -climb_speed # Upward is negative in NED
+            # Proportional velocity control — very slow approach
+            climb_speed = max(0.19, min(0.08, error * 0.25))
+            vz = -climb_speed  # Upward is negative in NED
             
             # Send continuous manual velocity commands
             self.set_velocity(0, 0, vz, 0)
@@ -139,15 +139,14 @@ class Control:
             mavutil.mavlink.MAV_CMD_CONDITION_YAW,
             0,
             abs(degrees),  # param1: target angle in degrees
-            30.0,          # param2: yaw speed in deg/s
+            15.0,          # param2: yaw speed in deg/s (slow for accuracy)
             direction,     # param3: direction (1=CW, -1=CCW)
             is_relative,   # param4: 0=absolute, 1=relative
             0, 0, 0
         )
         
-        # Wait for turn to complete
-        # Calculate expected turn time with some buffer
-        turn_time = abs(degrees) / 30.0 + 1.0  # 30 deg/s + 1s buffer
+        # Wait for turn to complete — generous buffer for accuracy
+        turn_time = abs(degrees) / 15.0 + 2.0  # 15 deg/s + 2s buffer
         time.sleep(turn_time)
         
         # Verify turn
@@ -158,7 +157,12 @@ class Control:
 
     def land(self):
         """Land the drone and wait until it touches the ground and disarms"""
-        print("Landing...")
+        print("Landing — stabilising hover before descent...")
+        # Pre-land hover: kill all momentum for 1.5s
+        for _ in range(15):
+            self.set_velocity(0, 0, 0, 0)
+            time.sleep(0.1)
+        
         self.master.mav.command_long_send(
             self.master.target_system,
             self.master.target_component,
@@ -176,7 +180,7 @@ class Control:
                 if alt < 0.05:
                     print("On the ground. Waiting for motors to disarm...")
                     break
-            time.sleep(0.5)
+            time.sleep(0.3)  # poll faster for accuracy
         # Wait until fully disarmed
         while self.is_armed():
             time.sleep(0.5)
