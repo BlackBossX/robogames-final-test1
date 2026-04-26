@@ -1,6 +1,22 @@
 nmap -sn 10.141.41.10/24
-ssh root@10.141.41.138 -p 2222
-rsync -avz -e "ssh -p 2222" final/ root@192.168.43.103:/root/final
+ssh net@192.168.1.71 -p 2222
+rsync -avz -e "ssh -p 2222" final/ net@192.168.1.71 :/home/net//workspace/final
+scp -P 2222 -r final/ net@192.168.1.71:/home/net//workspace/final
+
+
+ssh net@192.168.1.60 -p 2222
+scp -P 2222 -r final/ net@192.168.1.60:/home/net//workspace/final
+
+
+net9085
+
+http://192.168.1.71:5000/
+
+
+
+http://192.168.1.60:5000/
+
+
 
 apt-get update
 apt-get install -y libxcb1

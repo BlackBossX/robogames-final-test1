@@ -25,7 +25,7 @@ def main():
     print("Motors armed!")
 
     # 4. Take off
-    altitude = 2.0
+    altitude = 1.0
     print(f"Taking off to {altitude} meters...")
     master.mav.command_long_send(
         master.target_system,
